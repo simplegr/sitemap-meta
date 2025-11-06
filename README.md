@@ -1,21 +1,25 @@
 # 🗺️ Sitemap Meta Extractor
 
-A lightweight TypeScript CLI tool that parses any XML sitemap (or sitemap index) and extracts **meta titles** and **meta descriptions** for all listed URLs.
+A powerful **TypeScript CLI tool** that parses any XML sitemap (or sitemap index) and extracts:
 
-Built for SEO audits, site monitoring, and content validation.
+- `<title>`
+- `<meta name="description">`
+- `<meta property="og:title">`
+- `<meta property="og:description">`
+
+It supports **gzipped sitemaps**, nested indexes, and SEO health checks such as detecting **empty**, **default**, or **unwanted** meta descriptions.
 
 ---
 
 ## 🚀 Features
 
-- Parses `.xml` and `.xml.gz` sitemaps (supports nested sitemap indexes)
-- Extracts:
-  - `<title>`
-  - `<meta name="description">`
-  - `<meta property="og:title">` / `<meta property="og:description">` (fallbacks)
-- Handles HTTP status and errors
-- Configurable concurrency, timeout, and output format (JSON or CSV)
-- Works with local files **or remote sitemap URLs**
+✅ Parse `.xml` and `.xml.gz` sitemaps (including nested sitemap indexes)
+✅ Extract titles and descriptions (standard + Open Graph fallbacks)
+✅ Detect **empty** or **default** meta descriptions
+✅ Optionally **filter results** to only problematic pages
+✅ Exclude URLs via prefix matching (e.g., skip `/blog` or `/test`)
+✅ Adjustable concurrency, timeout, and output format (JSON or CSV)
+✅ Works with remote URLs **or local files**
 
 ---
 
@@ -23,3 +27,104 @@ Built for SEO audits, site monitoring, and content validation.
 
 ```bash
 pnpm install
+```
+
+## ⚙️ CLI Options
+
+| Option | Alias | Type | Description | Default |
+|--------|--------|------|--------------|----------|
+| `--format <json|csv>` | `-f` | string | Output format (JSON or CSV) | `json` |
+| `--concurrency <n>` | `-c` | number | Number of concurrent HTTP requests when crawling pages | `8` |
+| `--timeout <ms>` |  | number | Timeout (in milliseconds) for each page fetch | `15000` |
+| `--out <file>` | `-o` | string | Write the output to a file (instead of printing to stdout) | — |
+| `--ua <userAgent>` |  | string | Custom HTTP User-Agent for fetching pages | `MetaExtractorBot/1.0` |
+| `--default-desc "<text>"` |  | string | The “default” meta description used on your site. Any page with this exact text will be marked as `isDefaultDescription: true`. | — |
+| `--only-problematic` |  | flag | Show only URLs with **empty** or **default** meta descriptions. | `false` |
+| `--case-sensitive` |  | flag | Makes comparison with `--default-desc` **case-sensitive** (whitespace is still normalized). | `false` |
+| `--exclude "<url-prefix>"` |  | string (repeatable) | Exclude any URL that **starts with** this prefix. Can be provided multiple times. | — |
+| `--help` |  | flag | Prints usage information. | — |
+
+---
+
+## 🧩 Usage Examples
+
+### 🟢 1. Quick start — Basic metadata extraction
+```bash
+pnpm meta https://example.com/sitemap.xml
+```
+
+### 🟡 2. Output to CSV file
+```bash
+pnpm meta https://example.com/sitemap.xml -f csv -o meta.csv
+```
+
+### 🔵 3. Check for empty or default meta descriptions
+```bash
+pnpm meta https://example.com/sitemap.xml --default-desc "This is the default site description." --only-problematic
+```
+
+### 🔴 4. Exclude certain URLs by prefix
+```bash
+pnpm meta https://example.com/sitemap.xml --exclude "https://example.com/blog" --exclude "https://example.com/test"
+```
+
+### 🟣 5. Increase concurrency and timeout for large sites
+```bash
+pnpm meta https://example.com/sitemap.xml -c 15 --timeout 25000
+```
+
+### 🟤 6. Combine all features for a full SEO health check
+```bash
+pnpm meta https://example.com/sitemap.xml --default-desc "Default website description" --only-problematic --exclude "https://example.com/dev" --exclude "https://example.com/staging" --format csv --out issues.csv
+```
+
+### ⚪ 7. Use a local sitemap file
+```bash
+pnpm meta ./sitemaps/sitemap.xml.gz --format csv --out report.csv
+```
+
+### 🟠 8. Custom User-Agent for crawling
+```bash
+pnpm meta https://example.com/sitemap.xml --ua "MySEOChecker/1.0 (+https://mycompany.com)"
+```
+
+### 🟤 9. Pipe JSON output to another command
+```bash
+pnpm meta https://example.com/sitemap.xml | jq '.[] | select(.isEmptyDescription == true)'
+```
+
+### 🧪 10. Run on multiple sitemaps sequentially
+```bash
+pnpm meta https://example.com/sitemap-main.xml -o main.json
+pnpm meta https://example.com/sitemap-products.xml -o products.json
+```
+
+---
+
+## 🧠 Notes
+
+- Automatically handles `.gz` sitemaps.
+- Nested `<sitemapindex>` elements are resolved recursively.
+- Default description comparisons are **case-insensitive** unless `--case-sensitive` is specified.
+- Exclusions are matched on **URL prefix** (simple string match).
+- Use smaller concurrency for fragile sites (default `8`).
+- Ideal for SEO audits and large-site metadata validation.
+
+---
+
+## 🧪 Development
+
+```bash
+# Run directly
+pnpm tsx src/sitemap-meta.ts <sitemap-url>
+
+# Build for production
+pnpm tsc
+node dist/sitemap-meta.js <sitemap-url>
+```
+
+---
+
+## License
+
+MIT © 2025 — Built by [Simple Web Solutions](https://simplewebsolutions.com)

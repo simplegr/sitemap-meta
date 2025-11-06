@@ -11,6 +11,8 @@ type UrlRecord = {
   title: string | null;
   description: string | null;
   status: number | null;
+  isEmptyDescription: boolean;
+  isDefaultDescription: boolean;
   error?: string;
 };
 
@@ -20,6 +22,10 @@ type CliOptions = {
   out?: string;
   timeoutMs: number;
   userAgent: string;
+  defaultDesc?: string;
+  onlyProblematic: boolean;
+  caseSensitive: boolean;
+  exclude: string[];
 };
 
 const DEFAULTS: CliOptions = {
@@ -28,6 +34,9 @@ const DEFAULTS: CliOptions = {
   timeoutMs: 15000,
   userAgent:
     "MetaExtractorBot/1.0 (+https://example.com; contact: webmaster@example.com)",
+  onlyProblematic: false,
+  caseSensitive: false,
+  exclude: [],
 };
 
 function isUrl(input: string): boolean {
@@ -50,8 +59,6 @@ async function readInput(source: string): Promise<Buffer> {
       );
     }
     const buf = Buffer.from(await res.arrayBuffer());
-    // If server already gzipped via Content-Encoding, undici gives decompressed body.
-    // We still handle .gz files served as binary.
     if (source.endsWith(".gz")) {
       return gunzipMaybe(buf);
     }
@@ -69,7 +76,7 @@ function gunzipMaybe(buf: Buffer): Buffer {
   try {
     return zlib.gunzipSync(buf);
   } catch {
-    return buf; // not actually gzipped, return as-is
+    return buf;
   }
 }
 
@@ -78,16 +85,16 @@ function normalizeToArray<T>(val: T | T[] | undefined): T[] {
   return Array.isArray(val) ? val : [val];
 }
 
+const parser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: "@_",
+  allowBooleanAttributes: true,
+});
+
 async function parseSitemap(source: string): Promise<string[]> {
   const content = (await readInput(source)).toString("utf8");
-  const parser = new XMLParser({
-    ignoreAttributes: false,
-    attributeNamePrefix: "@_",
-    allowBooleanAttributes: true,
-  });
   const xml = parser.parse(content);
 
-  // sitemapindex or urlset
   if (xml.sitemapindex) {
     const entries = normalizeToArray(xml.sitemapindex.sitemap);
     const locs = entries.map((e: any) => e.loc).filter(Boolean) as string[];
@@ -102,7 +109,6 @@ async function parseSitemap(source: string): Promise<string[]> {
     const locs = urls.map((u: any) => u.loc).filter(Boolean) as string[];
     return Array.from(new Set(locs));
   } else {
-    // try a lenient fallback if root contains url or sitemap properties
     const maybeUrls = normalizeToArray(xml.url?.loc);
     if (maybeUrls.length) return maybeUrls as string[];
     throw new Error("Unrecognized sitemap format.");
@@ -153,17 +159,21 @@ function extractMeta(html: string): {
 
   const title =
     ($("head > title").first().text() || "").trim() ||
-    // fallback to og:title
     ($('meta[property="og:title"]').attr("content") || "").trim() ||
     null;
 
   const description =
     ($('meta[name="description"]').attr("content") || "").trim() ||
-    ($('meta[name="Description"]').attr("content") || "").trim() || // some sites
+    ($('meta[name="Description"]').attr("content") || "").trim() ||
     ($('meta[property="og:description"]').attr("content") || "").trim() ||
     null;
 
   return { title, description };
+}
+
+function norm(s: string, caseSensitive: boolean): string {
+  const collapsed = s.replace(/\s+/g, " ").trim();
+  return caseSensitive ? collapsed : collapsed.toLowerCase();
 }
 
 function toCSV(rows: UrlRecord[]): string {
@@ -171,11 +181,29 @@ function toCSV(rows: UrlRecord[]): string {
     s == null
       ? ""
       : `"${String(s).replace(/"/g, '""').replace(/\r?\n/g, " ")}"`;
-  const header = ["url", "status", "title", "description", "error"]
+  const header = [
+    "url",
+    "status",
+    "title",
+    "description",
+    "isEmptyDescription",
+    "isDefaultDescription",
+    "error",
+  ]
     .map(esc)
     .join(",");
   const lines = rows.map((r) =>
-    [r.url, r.status, r.title, r.description, r.error ?? ""].map(esc).join(","),
+    [
+      r.url,
+      r.status,
+      r.title,
+      r.description,
+      r.isEmptyDescription,
+      r.isDefaultDescription,
+      r.error ?? "",
+    ]
+      .map(esc)
+      .join(","),
   );
   return [header, ...lines].join("\n");
 }
@@ -184,7 +212,17 @@ function parseArgs(argv: string[]): { sitemap: string; options: CliOptions } {
   const [, , sitemap, ...rest] = argv;
   if (!sitemap) {
     console.error(
-      "Usage: ts-node sitemap-meta.ts <sitemap-url-or-file> [--format json|csv] [-f json|csv] [-c concurrency] [--out file] [--timeout ms] [--ua userAgent]",
+      "Usage: pnpm meta <sitemap-url-or-file> [options]\n\n" +
+        "Options:\n" +
+        "  --format, -f <json|csv>\n" +
+        "  --concurrency, -c <n>\n" +
+        "  --out, -o <file>\n" +
+        "  --timeout <ms>\n" +
+        "  --ua <userAgent>\n" +
+        "  --default-desc <text>\n" +
+        "  --only-problematic\n" +
+        "  --case-sensitive\n" +
+        "  --exclude <url-prefix> (can be repeated)",
     );
     process.exit(1);
   }
@@ -217,8 +255,22 @@ function parseArgs(argv: string[]): { sitemap: string; options: CliOptions } {
         opts.userAgent = val;
         i++;
         break;
+      case "--default-desc":
+        opts.defaultDesc = val ?? "";
+        i++;
+        break;
+      case "--only-problematic":
+        opts.onlyProblematic = true;
+        break;
+      case "--case-sensitive":
+        opts.caseSensitive = true;
+        break;
+      case "--exclude":
+        if (val) opts.exclude.push(val);
+        i++;
+        break;
       default:
-        // ignore unrecognized flags
+        // ignore unknown
         break;
     }
   }
@@ -229,35 +281,65 @@ function parseArgs(argv: string[]): { sitemap: string; options: CliOptions } {
 async function main() {
   const { sitemap, options } = parseArgs(process.argv);
 
-  // 1) Collect all URLs from sitemap (handles nested indexes)
   const urls = await parseSitemap(sitemap);
-  if (urls.length === 0) {
-    throw new Error("No URLs found in sitemap.");
-  }
+  if (urls.length === 0) throw new Error("No URLs found in sitemap.");
 
-  // 2) Crawl with concurrency
+  // EXCLUSION FILTER
+  const filteredUrls = options.exclude.length
+    ? urls.filter((u) => !options.exclude.some((ex) => u.startsWith(ex)))
+    : urls;
+
+  console.error(
+    `Found ${urls.length} URLs, excluding ${urls.length - filteredUrls.length} by prefix.`,
+  );
+
   const limit = pLimit(options.concurrency);
-  const tasks = urls.map((url) =>
+  const tasks = filteredUrls.map((url) =>
     limit(async (): Promise<UrlRecord> => {
       try {
         const { status, html } = await fetchHtml(url, options);
         const { title, description } = extractMeta(html);
-        return { url, title, description, status };
+
+        const isEmptyDescription = (description ?? "").trim().length === 0;
+
+        let isDefaultDescription = false;
+        if (options.defaultDesc != null && options.defaultDesc !== "") {
+          const d = description ?? "";
+          isDefaultDescription =
+            norm(d, options.caseSensitive) ===
+            norm(options.defaultDesc, options.caseSensitive);
+        }
+
+        return {
+          url,
+          title,
+          description,
+          status,
+          isEmptyDescription,
+          isDefaultDescription,
+        };
       } catch (err: any) {
         return {
           url,
           title: null,
           description: null,
           status: null,
+          isEmptyDescription: true,
+          isDefaultDescription: false,
           error: err?.message || String(err),
         };
       }
     }),
   );
 
-  const results = await Promise.all(tasks);
+  let results = await Promise.all(tasks);
 
-  // 3) Output
+  if (options.onlyProblematic) {
+    results = results.filter(
+      (r) => r.isEmptyDescription || r.isDefaultDescription,
+    );
+  }
+
   const output =
     options.format === "csv"
       ? toCSV(results)
@@ -267,7 +349,6 @@ async function main() {
     await fs.promises.writeFile(options.out, output, "utf8");
     console.error(`Wrote ${results.length} records to ${options.out}`);
   } else {
-    // stdout
     process.stdout.write(output + "\n");
   }
 }

@@ -6,6 +6,9 @@ import pLimit from "p-limit";
 import * as cheerio from "cheerio";
 import { fetch } from "undici";
 
+const TITLE_MAX = 60;
+const DESC_MAX = 160;
+
 type UrlRecord = {
   url: string;
   title: string | null;
@@ -13,6 +16,10 @@ type UrlRecord = {
   status: number | null;
   isEmptyDescription: boolean;
   isDefaultDescription: boolean;
+  titleLength: number | null;
+  descriptionLength: number | null;
+  titleOverBy: number;
+  descriptionOverBy: number;
   error?: string;
 };
 
@@ -26,6 +33,7 @@ type CliOptions = {
   onlyProblematic: boolean;
   caseSensitive: boolean;
   exclude: string[];
+  onlyOverLength: number | null;
 };
 
 const DEFAULTS: CliOptions = {
@@ -37,6 +45,7 @@ const DEFAULTS: CliOptions = {
   onlyProblematic: false,
   caseSensitive: false,
   exclude: [],
+  onlyOverLength: null,
 };
 
 function isUrl(input: string): boolean {
@@ -188,6 +197,10 @@ function toCSV(rows: UrlRecord[]): string {
     "description",
     "isEmptyDescription",
     "isDefaultDescription",
+    "titleLength",
+    "descriptionLength",
+    "titleOverBy",
+    "descriptionOverBy",
     "error",
   ]
     .map(esc)
@@ -200,6 +213,10 @@ function toCSV(rows: UrlRecord[]): string {
       r.description,
       r.isEmptyDescription,
       r.isDefaultDescription,
+      r.titleLength,
+      r.descriptionLength,
+      r.titleOverBy,
+      r.descriptionOverBy,
       r.error ?? "",
     ]
       .map(esc)
@@ -222,7 +239,8 @@ function parseArgs(argv: string[]): { sitemap: string; options: CliOptions } {
         "  --default-desc <text>\n" +
         "  --only-problematic\n" +
         "  --case-sensitive\n" +
-        "  --exclude <url-prefix> (can be repeated)",
+        "  --exclude <url-prefix> (can be repeated)\n" +
+        "  --only-over-length [n]  (show only URLs where title or description exceeds limit by more than n chars; default 0)",
     );
     process.exit(1);
   }
@@ -269,6 +287,16 @@ function parseArgs(argv: string[]): { sitemap: string; options: CliOptions } {
         if (val) opts.exclude.push(val);
         i++;
         break;
+      case "--only-over-length": {
+        const n = Number(val);
+        if (!isNaN(n) && val !== undefined && val !== "") {
+          opts.onlyOverLength = Math.max(0, n);
+          i++;
+        } else {
+          opts.onlyOverLength = 0;
+        }
+        break;
+      }
       default:
         // ignore unknown
         break;
@@ -310,6 +338,11 @@ async function main() {
             norm(options.defaultDesc, options.caseSensitive);
         }
 
+        const titleLength = title != null ? title.length : null;
+        const descriptionLength = description != null ? description.length : null;
+        const titleOverBy = titleLength != null ? Math.max(0, titleLength - TITLE_MAX) : 0;
+        const descriptionOverBy = descriptionLength != null ? Math.max(0, descriptionLength - DESC_MAX) : 0;
+
         return {
           url,
           title,
@@ -317,6 +350,10 @@ async function main() {
           status,
           isEmptyDescription,
           isDefaultDescription,
+          titleLength,
+          descriptionLength,
+          titleOverBy,
+          descriptionOverBy,
         };
       } catch (err: any) {
         return {
@@ -326,6 +363,10 @@ async function main() {
           status: null,
           isEmptyDescription: true,
           isDefaultDescription: false,
+          titleLength: null,
+          descriptionLength: null,
+          titleOverBy: 0,
+          descriptionOverBy: 0,
           error: err?.message || String(err),
         };
       }
@@ -337,6 +378,13 @@ async function main() {
   if (options.onlyProblematic) {
     results = results.filter(
       (r) => r.isEmptyDescription || r.isDefaultDescription,
+    );
+  }
+
+  if (options.onlyOverLength !== null) {
+    const threshold = options.onlyOverLength;
+    results = results.filter(
+      (r) => r.titleOverBy > threshold || r.descriptionOverBy > threshold,
     );
   }
 
